@@ -1,5 +1,13 @@
 name: Validate extension
-on: [push, pull_request]
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing GitHub release to submit to Mozilla (vX.Y.Z)
+        required: true
+        type: string
 permissions:
   contents: read
 
@@ -30,7 +38,7 @@ jobs:
               raise SystemExit(f"Expected tag v{version}, got {ref}")
           with open(os.environ["GITHUB_OUTPUT"], "a") as out:
               print(f"package=steam-instant-gallery-{version}.zip", file=out)
-      - run: node --test test.cjs
+      - run: node --test test.cjs test-amo.cjs
       - run: python3 build.py
       - run: npx --yes addons-linter@10.18.0 "${{ steps.version.outputs.package }}"
       - name: Save validated extension ZIP
@@ -70,3 +78,50 @@ jobs:
           gh release create "$GITHUB_REF_NAME" "$PACKAGE" --repo "$GITHUB_REPOSITORY" \
             --verify-tag --title "Steam Instant Gallery $GITHUB_REF_NAME" \
             --generate-notes --notes "Unsigned extension ZIP for temporary installation in Firefox or Zen."
+
+  mozilla:
+    needs: [validate, release]
+    if: >-
+      always() && !cancelled() && needs.validate.result == 'success' &&
+      github.repository == 'jbbch/steam-instant-gallery' &&
+      ((github.event_name == 'push' && needs.release.result == 'success') ||
+       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    concurrency:
+      group: amo-${{ inputs.tag || github.ref_name }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Fetch and verify published GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED: ${{ needs.validate.outputs.digest }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          name="steam-instant-gallery-${TAG#v}.zip"
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" > metadata.json
+          digest=$(jq -er --arg name "$name" 'select(.draft == false and .prerelease == false) | .assets[] | select(.name == $name) | .digest' metadata.json)
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            [[ "$digest" == "sha256:$EXPECTED" ]]
+          fi
+          gh release download "$TAG" --pattern "$name" --output release.zip
+          echo "${digest#sha256:}  release.zip" | sha256sum --check
+          unzip -p release.zip manifest.json | jq -e --arg version "${TAG#v}" '.version == $version and .browser_specific_settings.gecko.id == "steam-instant-gallery-18c7c40d@addons.local"'
+          gh api -H 'Accept: application/vnd.github.raw+json' "repos/$GITHUB_REPOSITORY/contents/CHANGELOG.md?ref=$TAG" > release-notes.md
+      - name: Submit listed version to Mozilla
+        env:
+          AMO_JWT_ISSUER: ${{ secrets.AMO_JWT_ISSUER }}
+          AMO_JWT_SECRET: ${{ secrets.AMO_JWT_SECRET }}
+        run: node submit-amo.cjs
