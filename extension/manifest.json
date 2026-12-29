@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Steam Instant Gallery",
-  "version": "1.1.0",
-  "description": "Preview screenshots and trailer posters while the Steam Store gallery loads. Choose standard or high resolution.",
+  "version": "1.2.0",
+  "description": "Preview screenshots and trailer posters while the Steam Store gallery loads. Choose automatic, standard or high resolution.",
   "icons": {"48":"icon.svg","96":"icon.svg"},
   "browser_specific_settings": {"gecko": {
     "id": "steam-instant-gallery-18c7c40d@addons.local",
@@ -13,7 +13,7 @@
   "options_ui":{"page":"options.html"},
   "content_scripts":[{
     "matches":["https://store.steampowered.com/app/*"],
-    "js":["gallery.js"],
+    "css":["gallery.css"], "js":["core.js","gallery.js"],
     "run_at":"document_start"
   }]
 }
