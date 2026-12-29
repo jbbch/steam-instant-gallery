@@ -2,14 +2,71 @@ name: Validate extension
 on: [push, pull_request]
 permissions:
   contents: read
+
 jobs:
   validate:
     runs-on: ubuntu-latest
+    outputs:
+      package: ${{ steps.version.outputs.package }}
+      digest: ${{ steps.upload.outputs.artifact-digest }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: 24
+      - name: Check release tag against manifest
+        id: version
+        shell: python
+        run: |
+          import json, os, re
+          from pathlib import Path
+          version = json.loads(Path("extension/manifest.json").read_text())["version"]
+          if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
+              raise SystemExit("Expected a numeric major.minor.patch version")
+          ref = os.environ["GITHUB_REF"]
+          if ref.startswith("refs/tags/v") and ref != f"refs/tags/v{version}":
+              raise SystemExit(f"Expected tag v{version}, got {ref}")
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              print(f"package=steam-instant-gallery-{version}.zip", file=out)
       - run: node --test test.cjs
       - run: python3 build.py
-      - run: npx --yes addons-linter@10.18.0 steam-instant-gallery-*.zip
+      - run: npx --yes addons-linter@10.18.0 "${{ steps.version.outputs.package }}"
+      - name: Save validated extension ZIP
+        id: upload
+        uses: actions/upload-artifact@v7
+        with:
+          path: ${{ steps.version.outputs.package }}
+          archive: false
+          if-no-files-found: error
+          retention-days: 30
+      - uses: actions/download-artifact@v8
+        with:
+          name: ${{ steps.version.outputs.package }}
+          path: verify
+          skip-decompress: true
+      - name: Check downloaded ZIP against original
+        run: cmp "${{ steps.version.outputs.package }}" "verify/${{ steps.version.outputs.package }}"
+
+  release:
+    needs: validate
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && !github.event.deleted
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: ${{ needs.validate.outputs.package }}
+          skip-decompress: true
+      - name: Verify and publish the tested ZIP
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PACKAGE: ${{ needs.validate.outputs.package }}
+          DIGEST: ${{ needs.validate.outputs.digest }}
+        run: |
+          echo "$DIGEST  $PACKAGE" | sha256sum --check
+          gh release create "$GITHUB_REF_NAME" "$PACKAGE" --repo "$GITHUB_REPOSITORY" \
+            --verify-tag --title "Steam Instant Gallery $GITHUB_REF_NAME" \
+            --generate-notes --notes "Unsigned extension ZIP for temporary installation in Firefox or Zen."
