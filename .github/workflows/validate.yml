@@ -50,6 +50,17 @@ jobs:
           if-no-files-found: error
           retention-days: 30
       - uses: actions/download-artifact@v8
+        id: download
+        continue-on-error: true
+        with:
+          name: ${{ steps.version.outputs.package }}
+          path: verify
+          skip-decompress: true
+      - name: Wait for GitHub to make the artifact available
+        if: steps.download.outcome == 'failure'
+        run: sleep 10
+      - uses: actions/download-artifact@v8
+        if: steps.download.outcome == 'failure'
         with:
           name: ${{ steps.version.outputs.package }}
           path: verify
@@ -65,6 +76,16 @@ jobs:
       contents: write
     steps:
       - uses: actions/download-artifact@v8
+        id: download
+        continue-on-error: true
+        with:
+          name: ${{ needs.validate.outputs.package }}
+          skip-decompress: true
+      - name: Wait for GitHub to make the artifact available
+        if: steps.download.outcome == 'failure'
+        run: sleep 10
+      - uses: actions/download-artifact@v8
+        if: steps.download.outcome == 'failure'
         with:
           name: ${{ needs.validate.outputs.package }}
           skip-decompress: true
